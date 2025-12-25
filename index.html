@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>パックマン風ミニゲーム</title>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        /* ゲーム全体のコンテナ */
+        body {
+            background-color: #1a1a1a;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            font-family: 'Press Start 2P', cursive; /* レトロゲーム風フォント */
+            padding: 20px;
+        }
+
+        /* ゲーム画面（キャンバス）のスタイル */
+        #gameCanvas {
+            border: 4px solid #3333ff; /* 迷路のテーマカラー */
+            box-shadow: 0 0 20px rgba(51, 51, 255, 0.7), 0 0 10px rgba(255, 255, 0, 0.5);
+            background-color: #000000;
+            display: block;
+            max-width: 90vw;
+            max-height: 80vh;
+            /* グリッチエフェクト用のトランジションを追加 */
+            transition: box-shadow 0.1s ease-in-out;
+        }
+
+        /* グリッチ状態の時のキャンバススタイル */
+        .glitched {
+            box-shadow: 0 0 20px rgba(255, 0, 0, 0.9), 0 0 10px rgba(255, 165, 0, 0.7);
+            filter: contrast(1.5) hue-rotate(10deg);
+        }
+
+        /* スコアとメッセージのコンテナ */
+        .game-info {
+            width: 100%;
+            max-width: 500px; /* キャンバスの幅に合わせる */
+            margin-bottom: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 14px;
+        }
+
+        .controls {
+            margin-top: 20px;
+            text-align: center;
+            font-size: 10px;
+            color: #aaa;
+        }
+
+        /* ゲームオーバー/勝利メッセージのスタイル */
+        #message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            padding: 20px 40px;
+            background-color: rgba(0, 0, 0, 0.8);
+            border: 5px solid #ff0000;
+            border-radius: 10px;
+            z-index: 10;
+            font-size: 20px;
+            text-align: center;
+            display: none; /* 初期状態では非表示 */
+            box-shadow: 0 0 30px rgba(255, 0, 0, 0.9);
+        }
+
+        #message.win {
+            border-color: #00ff00;
+            box-shadow: 0 0 30px rgba(0, 255, 0, 0.9);
+        }
+
+        #restartButton {
+            margin-top: 15px;
+            padding: 10px 20px;
+            font-family: 'Press Start 2P', cursive;
+            font-size: 12px;
+            color: #000;
+            background-color: #fff;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            box-shadow: 0 5px #999;
+            transition: all 0.1s ease;
+        }
+
+        #restartButton:hover {
+            background-color: #ffcc00;
+        }
+
+        #restartButton:active {
+            box-shadow: 0 2px #666;
+            transform: translateY(3px);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="game-info">
+        <div id="score">スコア: 0</div>
+        <div id="remainingDots">ドット: 0</div>
+    </div>
+
+    <canvas id="gameCanvas" width="500" height="500"></canvas>
+
+    <div class="controls">
+        操作: 矢印キー (↑↓←→)
+        <p>黄色の大きなドット（パワークッキー）を食べると、ゴーストを食べられるチャンス！</p>
+        <p><span style="color:#00ff00">緑色のエリア</span>はワープゾーンです！</p>
+        <p><span style="color:#00ff80">点滅する緑のドット</span>を食べると、**デコイ**が出現し、ゴーストを混乱させます！</p>
+        <p><span style="color:#ff0080">点滅する赤紫のドット</span>を食べると、**コントロールが反転**します！注意！</p>
+        <p><span style="color:#8000ff">点滅する青紫のドット</span>を食べると、周囲に**一時的な壁**が出現します！</p>
+        <p><span style="color:red">点滅する虹色のドット</span>を食べると、**アイテムの配置がシャッフル**されます！</p>
+    </div>
+
+    <!-- ゲームオーバー/勝利メッセージ -->
+    <div id="message">
+        <p id="messageText"></p>
+        <button id="restartButton">再スタート</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreDisplay = document.getElementById('score');
+        const remainingDotsDisplay = document.getElementById('remainingDots');
+        const messageBox = document.getElementById('message');
+        const messageText = document.getElementById('messageText');
+        const restartButton = document.getElementById('restartButton');
+
+        // ゲームの定数
+        const GRID_SIZE = 25; // 各グリッドセルのピクセルサイズ (20x20のグリッドにする)
+        const MAP_ROWS = 20;
+        const MAP_COLS = 20;
+        const CANVAS_WIDTH = MAP_COLS * GRID_SIZE;
+        const CANVAS_HEIGHT = MAP_ROWS * GRID_SIZE;
+
+        canvas.width = CANVAS_WIDTH;
+        canvas.height = CANVAS_HEIGHT;
+
+        // 迷路の定義 (0: ドット, 1: 壁, 2: 空通路, 3: パワークッキー, 4: ワープゾーン, 
+        //             5: デコイアイテム, 6: グリッチペレット, 7: シャドウ・バリア・アイテム, 8: シャドウ・バリア(一時的な壁), 
+        //             9: クアンタム・シフト・ペレット)
+        
+        // プレイヤーとゴーストの初期位置（グリッド座標）
+        const PLAYER_START_POS = { x: 1, y: 1 };
+        const GHOST_START_POS = { x: 9, y: 9 };
+        
+        // パワーアップの持続時間 (フレーム数、60FPS想定で約5秒)
+        const POWER_UP_DURATION = 300; 
+        // デコイの持続時間 (フレーム数、約3秒)
+        const DECOY_DURATION = 180;
+        // グリッチの持続時間 (フレーム数、約3秒)
+        const GLITCH_DURATION = 180; 
+        // シャドウ・バリアの持続時間 (フレーム数、約3秒)
+        const SHADOW_DURATION = 180;
+
+        // 状態変数
+        let player, ghost, score, gameRunning, dotCount, powerTimer, decoy, glitchTimer, shadowTimer;
+
+        // ドットの総数を計算する関数
+        function calculateTotalDots(currentMap) {
+            let count = 0;
+            for (let row of currentMap) {
+                for (let cell of row) {
+                    if (cell === 0 || cell === 3 || cell === 5 || cell === 6 || cell === 7 || cell === 9) { // 3, 5, 6, 7, 9もカウント
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+        
+        // ----------------------------------------------------
+        // 新機能: クアンタム・シフト・ペレットのロジック
+        // ----------------------------------------------------
+        function triggerQuantumShift() {
+            // 1. すべてのアイテムと空き通路の場所を記録
+            let itemsToRelocate = [];
+            let emptySpaces = [];
+
+            for (let y = 0; y < MAP_ROWS; y++) {
+                for (let x = 0; x < MAP_COLS; x++) {
+                    const cell = map[y][x];
+                    
+                    // 収集可能なアイテム (0, 3, 5, 6, 7, 9) の場合
+                    if (cell === 0 || cell === 3 || cell === 5 || cell === 6 || cell === 7 || cell === 9) {
+                        itemsToRelocate.push(cell);
+                        map[y][x] = 2; // 一旦、空き通路(2)に戻す
+                    } 
+                    
+                    // 空き通路(2)の座標を記録 (ワープゾーン(4)や一時壁(8)でないことを確認)
+                    if (map[y][x] === 2 && map[y][x] !== 4 && map[y][x] !== 8) {
+                        emptySpaces.push({ x, y });
+                    }
+                }
+            }
+            
+            // 2. アイテムをランダムに再配置
+            itemsToRelocate.forEach(itemType => {
+                if (emptySpaces.length > 0) {
+                    // 空きスペースからランダムに1つ選ぶ
+                    const randomIndex = Math.floor(Math.random() * emptySpaces.length);
+                    const newPos = emptySpaces.splice(randomIndex, 1)[0]; // 選んだ場所を配列から削除
+
+                    // マップにアイテムを配置
+                    map[newPos.y][newPos.x] = itemType;
+                }
+            });
+
+            console.log(`Quantum Shift triggered! ${itemsToRelocate.length} items relocated.`);
+        }
+
+
+        // ゲームの初期化
+        function initGame() {
+             // 迷路をリセットしてドット、パワークッキー、デコイ、グリッチ、シャドウ、クアンタムを配置
+            let newMap = [
+                [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 3, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 3, 1], 
+                [1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1],
+                [1, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 5, 1], 
+                [1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1],
+                [1, 7, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 7, 1], // シャドウアイテム (7)
+                [1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1],
+                [1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1],
+                [1, 1, 1, 1, 0, 0, 0, 1, 1, 2, 2, 1, 1, 0, 0, 0, 1, 1, 1, 1],
+                [1, 1, 1, 1, 0, 1, 0, 1, 2, 2, 2, 2, 1, 0, 1, 0, 1, 1, 1, 1],
+                [1, 1, 1, 1, 0, 1, 0, 1, 2, 2, 2, 2, 1, 0, 1, 0, 1, 1, 1, 1],
+                [1, 1, 1, 1, 0, 0, 0, 1, 1, 2, 2, 1, 1, 0, 0, 0, 1, 1, 1, 1],
+                [1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1],
+                [1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1],
+                [4, 0, 0, 9, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 9, 0, 0, 4], // 9: クアンタム・シフト・ペレット
+                [1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1],
+                [1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1],
+                [1, 6, 1, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 6, 1], // グリッチアイテム (6)
+                [1, 3, 0, 0, 0, 0, 0, 0, 0, 7, 7, 0, 0, 0, 0, 0, 0, 0, 3, 1], // シャドウアイテム (7)
+                [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+            ];
+            // 中央の初期配置エリアをドットなしにする
+            newMap[9][9] = 2; newMap[9][10] = 2; newMap[10][9] = 2; newMap[10][10] = 2; 
+            map = newMap;
+
+
+            // プレイヤーオブジェクト
+            player = {
+                x: PLAYER_START_POS.x * GRID_SIZE + GRID_SIZE / 2, // ピクセル座標
+                y: PLAYER_START_POS.y * GRID_SIZE + GRID_SIZE / 2,
+                radius: GRID_SIZE * 0.4,
+                speed: 2, // プレイヤーの移動速度 (ピクセル/フレーム)
+                dx: 0, // x方向の移動量
+                dy: 0, // y方向の移動量
+                mouthOpen: 0, // 口の開閉アニメーション用
+                mouthDirection: 0, // 0:右, 1:下, 2:左, 3:上
+            };
+
+            // ゴーストオブジェクト (一つだけ)
+            ghost = {
+                x: GHOST_START_POS.x * GRID_SIZE + GRID_SIZE / 2,
+                y: GHOST_START_POS.y * GRID_SIZE + GRID_SIZE / 2,
+                radius: GRID_SIZE * 0.4,
+                speed: 1.5,
+                dx: 0,
+                dy: 0,
+                isVulnerable: false // パワーアップで食べられる状態か
+            };
+            
+            // デコイオブジェクト (初期状態は非アクティブ)
+            decoy = {
+                active: false,
+                x: 0,
+                y: 0,
+                radius: GRID_SIZE * 0.4,
+                timer: 0,
+                dx: 0,
+                dy: 0,
+                speed: 1.5 // ゴーストと同じ速度で移動
+            };
+
+            // グリッチ状態タイマー
+            glitchTimer = 0; 
+            
+            // シャドウ・バリア・タイマー (新機能)
+            shadowTimer = 0;
+
+            // ゴーストの初期方向を設定 (ランダム)
+            const directions = [{dx: 1, dy: 0}, {dx: -1, dy: 0}, {dx: 0, dy: 1}, {dx: 0, dy: -1}];
+            const initialDir = directions[Math.floor(Math.random() * directions.length)];
+            ghost.dx = initialDir.dx;
+            ghost.dy = initialDir.dy;
+
+            score = 0;
+            powerTimer = 0;
+            gameRunning = true;
+
+            dotCount = calculateTotalDots(map);
+            
+            // UIの初期状態
+            messageBox.style.display = 'none';
+            messageBox.classList.remove('win');
+            canvas.classList.remove('glitched'); 
+            updateUI();
+
+            // アニメーションループを開始
+            if (!animationFrameId) {
+                gameLoop();
+            }
+        }
+
+        // UIの更新
+        function updateUI() {
+            scoreDisplay.textContent = `スコア: ${score}`;
+            remainingDotsDisplay.textContent = `ドット: ${dotCount}`;
+        }
+
+        // ----------------------------------------------------
+        // 描画関数
+        // ----------------------------------------------------
+
+        // 迷路の描画
+        function drawMap() {
+            for (let y = 0; y < MAP_ROWS; y++) {
+                for (let x = 0; x < MAP_COLS; x++) {
+                    const cell = map[y][x];
+                    const left = x * GRID_SIZE;
+                    const top = y * GRID_SIZE;
+
+                    if (cell === 1) {
+                        // 壁 (通常の壁)
+                        ctx.fillStyle = '#3333ff';
+                        ctx.fillRect(left, top, GRID_SIZE, GRID_SIZE);
+                    } else if (cell === 8) {
+                        // シャドウ・バリア (一時的な壁)
+                        ctx.fillStyle = '#1a0033'; // 濃い青紫
+                        ctx.fillRect(left, top, GRID_SIZE, GRID_SIZE);
+                        
+                        // 点滅エフェクト
+                        if (Math.floor(player.mouthOpen * 4) % 2 === 0) {
+                            ctx.fillStyle = '#8000ff'; // 明るい青紫
+                            ctx.globalAlpha = 0.5;
+                            ctx.fillRect(left, top, GRID_SIZE, GRID_SIZE);
+                            ctx.globalAlpha = 1.0;
+                        }
+
+                    } else if (cell === 0) {
+                        // ドット (Dot)
+                        ctx.fillStyle = '#ffffff';
+                        ctx.beginPath();
+                        ctx.arc(left + GRID_SIZE / 2, top + GRID_SIZE / 2, GRID_SIZE * 0.1, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else if (cell === 3) {
+                        // パワークッキー (Power Pellet) - 点滅効果
+                        const blinkingSize = (Math.sin(player.mouthOpen * 0.5) + 1) * 0.05 + 0.2; 
+                        ctx.fillStyle = '#ffcc00';
+                        ctx.beginPath();
+                        ctx.arc(left + GRID_SIZE / 2, top + GRID_SIZE / 2, GRID_SIZE * blinkingSize, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else if (cell === 4) {
+                        // ワープゾーン (Warp Zone)
+                        ctx.fillStyle = '#00ff00'; 
+                        ctx.fillRect(left, top, GRID_SIZE, GRID_SIZE);
+                        ctx.fillStyle = '#000000';
+                        ctx.font = `${GRID_SIZE * 0.5}px 'Press Start 2P'`;
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText('W', left + GRID_SIZE / 2, top + GRID_SIZE / 2);
+                    } else if (cell === 5) {
+                        // デコイアイテム (Decoy Item) - 点滅する緑色のドット
+                        const blinkingSize = (Math.sin(player.mouthOpen * 1.5) + 1) * 0.05 + 0.15; 
+                        ctx.fillStyle = '#00ff80'; 
+                        ctx.beginPath();
+                        ctx.arc(left + GRID_SIZE / 2, top + GRID_SIZE / 2, GRID_SIZE * blinkingSize, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else if (cell === 6) {
+                         // グリッチ・ペレット (Glitch Pellet) - 点滅する赤紫色のドット
+                        const blinkingSize = (Math.sin(player.mouthOpen * 2.5) + 1) * 0.05 + 0.15; 
+                        ctx.fillStyle = '#ff0080'; 
+                        ctx.beginPath();
+                        ctx.arc(left + GRID_SIZE / 2, top + GRID_SIZE / 2, GRID_SIZE * blinkingSize, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else if (cell === 7) {
+                        // シャドウ・バリア・アイテム 
+                        const blinkingSize = (Math.sin(player.mouthOpen * 3.0) + 1) * 0.05 + 0.15; 
+                        ctx.fillStyle = '#8000ff'; // 青紫
+                        ctx.beginPath();
+                        ctx.arc(left + GRID_SIZE / 2, top + GRID_SIZE / 2, GRID_SIZE * blinkingSize, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else if (cell === 9) {
+                        // クアンタム・シフト・ペレット (新機能) - 虹色に点滅
+                        const blinkingSize = (Math.sin(player.mouthOpen * 3.5) + 1) * 0.05 + 0.15; 
+                        const hue = (player.mouthOpen * 20) % 360; // 色相をアニメーション
+                        ctx.fillStyle = `hsl(${hue}, 100%, 50%)`; 
+                        ctx.beginPath();
+                        ctx.arc(left + GRID_SIZE / 2, top + GRID_SIZE / 2, GRID_SIZE * blinkingSize, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+            }
+        }
+        
+        // プレイヤー（パックマン）の描画
+        function drawPlayer() {
+            ctx.fillStyle = '#ffff00';
+            ctx.beginPath();
+            
+            player.mouthOpen += 0.1;
+            const mouthAnimation = Math.abs(Math.sin(player.mouthOpen)) * 0.4;
+            
+            let startAngle = mouthAnimation;
+            let endAngle = Math.PI * 2 - mouthAnimation;
+
+            switch (player.mouthDirection) {
+                case 0: startAngle += 0; endAngle += 0; break;
+                case 1: startAngle += Math.PI / 2; endAngle += Math.PI / 2; break;
+                case 2: startAngle += Math.PI; endAngle += Math.PI; break;
+                case 3: startAngle -= Math.PI / 2; endAngle -= Math.PI / 2; break;
+            }
+
+            ctx.arc(player.x, player.y, player.radius, startAngle, endAngle);
+            ctx.lineTo(player.x, player.y);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        // ゴーストの描画
+        function drawGhost() {
+            let ghostColor = '#ff3333'; 
+            if (ghost.isVulnerable) {
+                if (powerTimer < 50 && Math.floor(player.mouthOpen * 2) % 2 === 0) {
+                     ghostColor = '#ffffff'; 
+                } else {
+                     ghostColor = '#0000ff'; 
+                }
+            }
+            
+            ctx.fillStyle = ghostColor;
+            ctx.beginPath();
+            
+            ctx.arc(ghost.x, ghost.y, ghost.radius, Math.PI, 0);
+            ctx.lineTo(ghost.x + ghost.radius, ghost.y + ghost.radius * 1.2);
+            ctx.lineTo(ghost.x - ghost.radius, ghost.y + ghost.radius * 1.2);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(ghost.x - ghost.radius * 0.3, ghost.y - ghost.radius * 0.1, ghost.radius * 0.2, 0, Math.PI * 2);
+            ctx.arc(ghost.x + ghost.radius * 0.3, ghost.y - ghost.radius * 0.1, ghost.radius * 0.2, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = ghost.isVulnerable ? '#000000' : '#0000ff';
+            ctx.beginPath();
+            ctx.arc(ghost.x - ghost.radius * 0.3, ghost.y - ghost.radius * 0.1, ghost.radius * 0.1, 0, Math.PI * 2);
+            ctx.arc(ghost.x + ghost.radius * 0.3, ghost.y - ghost.radius * 0.1, ghost.radius * 0.1, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        
+        // デコイ（おとり）の描画
+        function drawDecoy() {
+            if (!decoy.active) return;
+
+            ctx.fillStyle = 'rgba(255, 255, 0, 0.5)';
+            ctx.beginPath();
+            const mouthAnimation = Math.abs(Math.sin(player.mouthOpen)) * 0.4;
+            
+            const startAngle = mouthAnimation;
+            const endAngle = Math.PI * 2 - mouthAnimation;
+
+            ctx.arc(decoy.x, decoy.y, decoy.radius, startAngle, endAngle);
+            ctx.lineTo(decoy.x, decoy.y);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.fillStyle = '#fff';
+            ctx.font = `${GRID_SIZE * 0.3}px Arial`;
+            ctx.textAlign = 'center';
+            ctx.fillText('DECOY', decoy.x, decoy.y + decoy.radius + 5);
+        }
+
+        // ----------------------------------------------------
+        // ゲームロジック
+        // ----------------------------------------------------
+
+        // プレイヤーの更新
+        function updatePlayer() {
+            const currentSpeed = glitchTimer > 0 ? player.speed * 0.7 : player.speed;
+            
+            const nextX = player.x + player.dx * currentSpeed;
+            const nextY = player.y + player.dy * currentSpeed;
+            const pRadius = player.radius;
+
+            const checkGridX = Math.floor(nextX / GRID_SIZE);
+            const checkGridY = Math.floor(nextY / GRID_SIZE);
+            
+            let canMoveX = true;
+            let canMoveY = true;
+
+            // X方向の移動チェック
+            if (player.dx !== 0) {
+                const wallX = (player.dx > 0) ? Math.ceil((nextX + pRadius) / GRID_SIZE) - 1 : Math.floor((nextX - pRadius) / GRID_SIZE);
+                const wallY = checkGridY;
+                
+                if (map[wallY] && (map[wallY][wallX] === 1 || map[wallY][wallX] === 8)) {
+                    if (player.dx > 0 && (nextX + pRadius) > wallX * GRID_SIZE || 
+                        player.dx < 0 && (nextX - pRadius) < (wallX + 1) * GRID_SIZE) {
+                        canMoveX = false;
+                    }
+                }
+            }
+
+            // Y方向の移動チェック
+            if (player.dy !== 0) {
+                const wallX = checkGridX;
+                const wallY = (player.dy > 0) ? Math.ceil((nextY + pRadius) / GRID_SIZE) - 1 : Math.floor((nextY - pRadius) / GRID_SIZE);
+
+                if (map[wallY] && (map[wallY][wallX] === 1 || map[wallY][wallX] === 8)) {
+                    if (player.dy > 0 && (nextY + pRadius) > wallY * GRID_SIZE ||
+                        player.dy < 0 && (nextY - pRadius) < (wallY + 1) * GRID_SIZE) {
+                        canMoveY = false;
+                    }
+                }
+            }
+
+            // 移動
+            if (canMoveX) {
+                player.x = nextX;
+            } else {
+                player.x = checkGridX * GRID_SIZE + GRID_SIZE / 2;
+            }
+
+            if (canMoveY) {
+                player.y = nextY;
+            } else {
+                player.y = checkGridY * GRID_SIZE + GRID_SIZE / 2;
+            }
+            
+            // ドット/アイテムの収集チェック
+            const cellX = Math.floor(player.x / GRID_SIZE);
+            const cellY = Math.floor(player.y / GRID_SIZE);
+
+            if (map[cellY] && map[cellY][cellX] === 0) {
+                // 通常ドット
+                map[cellY][cellX] = 2; 
+                score += 10;
+                dotCount--;
+                updateUI();
+                
+            } else if (map[cellY] && map[cellY][cellX] === 3) {
+                 // パワークッキー
+                map[cellY][cellX] = 2; 
+                score += 50; 
+                dotCount--;
+                
+                powerTimer = POWER_UP_DURATION;
+                ghost.isVulnerable = true;
+                updateUI();
+            } else if (map[cellY] && map[cellY][cellX] === 5) {
+                // デコイアイテム
+                map[cellY][cellX] = 2; 
+                score += 100; 
+                dotCount--;
+
+                decoy.active = true;
+                decoy.x = player.x;
+                decoy.y = player.y;
+                decoy.timer = DECOY_DURATION;
+                decoy.dx = player.dx; 
+                decoy.dy = player.dy;
+                updateUI();
+            } else if (map[cellY] && map[cellY][cellX] === 6) {
+                // グリッチ・ペレット
+                map[cellY][cellX] = 2; 
+                score += 10; 
+                dotCount--;
+
+                glitchTimer = GLITCH_DURATION;
+                canvas.classList.add('glitched');
+                updateUI();
+            } else if (map[cellY] && map[cellY][cellX] === 7) {
+                // シャドウ・バリア・アイテム
+                map[cellY][cellX] = 2;
+                score += 150; 
+                dotCount--;
+
+                shadowTimer = SHADOW_DURATION;
+                
+                // 周囲4マスにシャドウ・バリア（一時的な壁=8）を生成
+                const neighbors = [
+                    {x: cellX, y: cellY - 1}, 
+                    {x: cellX, y: cellY + 1}, 
+                    {x: cellX - 1, y: cellY}, 
+                    {x: cellX + 1, y: cellY} 
+                ];
+                
+                neighbors.forEach(n => {
+                    if (n.y >= 0 && n.y < MAP_ROWS && n.x >= 0 && n.x < MAP_COLS && map[n.y][n.x] !== 1 && map[n.y][n.x] !== 4) {
+                        map[n.y][n.x] = 8;
+                    }
+                });
+
+                updateUI();
+            } else if (map[cellY] && map[cellY][cellX] === 9) {
+                // クアンタム・シフト・ペレット (新機能)
+                map[cellY][cellX] = 2;
+                score += 200; 
+                dotCount--;
+
+                triggerQuantumShift(); // アイテムをシャッフル
+                updateUI();
+            }
+
+
+            // ワープゾーンのチェック
+            if (map[cellY] && map[cellY][cellX] === 4) {
+                if (cellX === 0) {
+                    player.x = (MAP_COLS - 1) * GRID_SIZE - GRID_SIZE / 2; 
+                } else if (cellX === MAP_COLS - 1) {
+                    player.x = 0 * GRID_SIZE + GRID_SIZE / 2;
+                }
+                player.y = cellY * GRID_SIZE + GRID_SIZE / 2;
+            }
+
+
+            // 勝利判定
+            if (dotCount === 0) {
+                endGame(true);
+            }
+        }
+        
+        // デコイの更新
+        function updateDecoy() {
+            if (!decoy.active) return;
+
+            decoy.timer--;
+            if (decoy.timer <= 0) {
+                decoy.active = false;
+                return;
+            }
+
+            const nextX = decoy.x + decoy.dx * decoy.speed;
+            const nextY = decoy.y + decoy.dy * decoy.speed;
+            const dRadius = decoy.radius;
+
+            const currentGridX = Math.floor(decoy.x / GRID_SIZE);
+            const currentGridY = Math.floor(decoy.y / GRID_SIZE);
+
+            let canMoveX = true;
+            let canMoveY = true;
+
+            if (decoy.dx !== 0) {
+                const wallX = (decoy.dx > 0) ? Math.ceil((nextX + dRadius) / GRID_SIZE) - 1 : Math.floor((nextX - dRadius) / GRID_SIZE);
+                if (map[currentGridY] && (map[currentGridY][wallX] === 1 || map[currentGridY][wallX] === 8)) {
+                    canMoveX = false;
+                }
+            }
+
+            if (decoy.dy !== 0) {
+                const wallY = (decoy.dy > 0) ? Math.ceil((nextY + dRadius) / GRID_SIZE) - 1 : Math.floor((nextY - dRadius) / GRID_SIZE);
+                if (map[wallY] && (map[wallY][currentGridX] === 1 || map[wallY][currentGridX] === 8)) {
+                    canMoveY = false;
+                }
+            }
+
+            if (canMoveX) decoy.x = nextX;
+            if (canMoveY) decoy.y = nextY;
+
+            if (!canMoveX || !canMoveY) {
+                 decoy.active = false;
+                 return;
+            }
+            
+            const cellX = Math.floor(decoy.x / GRID_SIZE);
+            const cellY = Math.floor(decoy.y / GRID_SIZE);
+
+            if (map[cellY] && map[cellY][cellX] === 4) {
+                if (cellX === 0) {
+                    decoy.x = (MAP_COLS - 1) * GRID_SIZE - GRID_SIZE / 2; 
+                } else if (cellX === MAP_COLS - 1) {
+                    decoy.x = 0 * GRID_SIZE + GRID_SIZE / 2;
+                }
+                decoy.y = cellY * GRID_SIZE + GRID_SIZE / 2;
+            }
+        }
+        
+        // ゴーストの更新
+        function updateGhost() {
+            const gRadius = ghost.radius;
+            
+            const currentSpeed = ghost.isVulnerable ? ghost.speed * 0.5 : ghost.speed;
+
+            let nextX = ghost.x + ghost.dx * currentSpeed;
+            let nextY = ghost.y + ghost.dy * currentSpeed;
+
+            let checkGridX = Math.floor(nextX / GRID_SIZE);
+            let checkGridY = Math.floor(nextY / GRID_SIZE);
+            
+            let shouldChangeDirection = false;
+
+            let wallX = 0, wallY = 0;
+
+            if (ghost.dx !== 0) {
+                wallX = (ghost.dx > 0) ? Math.ceil((nextX + gRadius) / GRID_SIZE) - 1 : Math.floor((nextX - gRadius) / GRID_SIZE);
+                wallY = checkGridY;
+                if (map[wallY] && (map[wallY][wallX] === 1 || map[wallY][wallX] === 8)) {
+                    shouldChangeDirection = true;
+                }
+            } else if (ghost.dy !== 0) {
+                wallX = checkGridX;
+                wallY = (ghost.dy > 0) ? Math.ceil((nextY + gRadius) / GRID_SIZE) - 1 : Math.floor((nextY - gRadius) / GRID_SIZE);
+                if (map[wallY] && (map[wallY][wallX] === 1 || map[wallY][wallX] === 8)) {
+                    shouldChangeDirection = true;
+                }
+            }
+            
+            const currentGridX = Math.floor(ghost.x / GRID_SIZE);
+            const currentGridY = Math.floor(ghost.y / GRID_SIZE);
+            const isNearCenter = Math.abs(ghost.x - (currentGridX * GRID_SIZE + GRID_SIZE / 2)) < currentSpeed * 2 &&
+                                 Math.abs(ghost.y - (currentGridY * GRID_SIZE + GRID_SIZE / 2)) < currentSpeed * 2;
+
+
+            if (shouldChangeDirection || Math.random() < 0.02 && isNearCenter) { 
+                const possibleDirections = [];
+                // 壁(1)または一時壁(8)でない場合に移動可能
+                if (map[currentGridY - 1] && map[currentGridY - 1][currentGridX] !== 1 && map[currentGridY - 1][currentGridX] !== 8 && ghost.dy !== 1) {
+                    possibleDirections.push({ dx: 0, dy: -1 });
+                }
+                if (map[currentGridY + 1] && map[currentGridY + 1][currentGridX] !== 1 && map[currentGridY + 1][currentGridX] !== 8 && ghost.dy !== -1) {
+                    possibleDirections.push({ dx: 0, dy: 1 });
+                }
+                if (map[currentGridY][currentGridX - 1] !== 1 && map[currentGridY][currentGridX - 1] !== 8 && ghost.dx !== 1) {
+                    possibleDirections.push({ dx: -1, dy: 0 });
+                }
+                if (map[currentGridY][currentGridX + 1] !== 1 && map[currentGridY][currentGridX + 1] !== 8 && ghost.dx !== -1) {
+                    possibleDirections.push({ dx: 1, dy: 0 });
+                }
+                
+                if (possibleDirections.length > 0) {
+                    const newDir = possibleDirections[Math.floor(Math.random() * possibleDirections.length)];
+                    ghost.dx = newDir.dx;
+                    ghost.dy = newDir.dy;
+                }
+                
+                ghost.x = currentGridX * GRID_SIZE + GRID_SIZE / 2;
+                ghost.y = currentGridY * GRID_SIZE + GRID_SIZE / 2;
+                nextX = ghost.x + ghost.dx * currentSpeed;
+                nextY = ghost.y + ghost.dy * currentSpeed;
+            }
+            
+            ghost.x = nextX;
+            ghost.y = nextY;
+            
+            const ghostCellX = Math.floor(ghost.x / GRID_SIZE);
+            const ghostCellY = Math.floor(ghost.y / GRID_SIZE);
+
+            if (map[ghostCellY] && map[ghostCellY][ghostCellX] === 4) {
+                if (ghostCellX === 0) {
+                    ghost.x = (MAP_COLS - 1) * GRID_SIZE - GRID_SIZE / 2;
+                } else if (ghostCellX === MAP_COLS - 1) {
+                    ghost.x = 0 * GRID_SIZE + GRID_SIZE / 2;
+                }
+                ghost.y = ghostCellY * GRID_SIZE + GRID_SIZE / 2;
+            }
+
+
+            const dxP = player.x - ghost.x;
+            const dyP = player.y - ghost.y;
+            const distanceP = Math.sqrt(dxP * dxP + dyP * dyP);
+            
+            if (distanceP < player.radius + ghost.radius) {
+                if (ghost.isVulnerable) {
+                    score += 200; 
+                    ghost.x = GHOST_START_POS.x * GRID_SIZE + GRID_SIZE / 2; 
+                    ghost.y = GHOST_START_POS.y * GRID_SIZE + GRID_SIZE / 2;
+                    updateUI();
+                } else {
+                    endGame(false); 
+                }
+            }
+
+            if (decoy.active) {
+                const dxD = decoy.x - ghost.x;
+                const dyD = decoy.y - ghost.y;
+                const distanceD = Math.sqrt(dxD * dxD + dyD * dyD);
+
+                if (distanceD < decoy.radius + ghost.radius) {
+                    decoy.active = false;
+                }
+            }
+        }
+
+        // ----------------------------------------------------
+        // ゲーム制御
+        // ----------------------------------------------------
+
+        let animationFrameId = null;
+
+        // ゲームループ
+        function gameLoop() {
+            if (!gameRunning) {
+                cancelAnimationFrame(animationFrameId);
+                animationFrameId = null;
+                return;
+            }
+            
+            // パワーアップタイマーの更新
+            if (powerTimer > 0) {
+                powerTimer--;
+            }
+            ghost.isVulnerable = powerTimer > 0;
+            
+            // グリッチタイマーの更新
+            if (glitchTimer > 0) {
+                glitchTimer--;
+            } else {
+                canvas.classList.remove('glitched');
+            }
+            
+            // シャドウタイマーの更新 
+            if (shadowTimer > 0) {
+                shadowTimer--;
+                if (shadowTimer === 0) {
+                    // タイマーが切れたら、一時的な壁(8)を元の通路(2)に戻す
+                    for (let y = 0; y < MAP_ROWS; y++) {
+                        for (let x = 0; x < MAP_COLS; x++) {
+                            if (map[y][x] === 8) {
+                                map[y][x] = 2; // 元の状態（空き通路）に戻す
+                            }
+                        }
+                    }
+                }
+            }
+
+
+            // 描画をクリア
+            ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            
+            // 描画
+            drawMap();
+            drawPlayer();
+            drawGhost();
+            drawDecoy();
+
+            // 更新
+            updatePlayer();
+            updateGhost();
+            updateDecoy();
+            
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+        
+        // ゲームオーバー/勝利処理
+        function endGame(isWin) {
+            gameRunning = false;
+            canvas.classList.remove('glitched'); 
+            
+            if (isWin) {
+                messageText.textContent = `勝利! スコア: ${score}`;
+                messageBox.classList.add('win');
+            } else {
+                messageText.textContent = `ゲームオーバー! スコア: ${score}`;
+                messageBox.classList.remove('win');
+            }
+            messageBox.style.display = 'block';
+        }
+        
+        // ----------------------------------------------------
+        // イベントリスナー
+        // ----------------------------------------------------
+
+        document.addEventListener('keydown', (e) => {
+            if (!gameRunning) return;
+
+            let newDx = 0;
+            let newDy = 0;
+            let newDir = player.mouthDirection;
+            
+            let key = e.key;
+            
+            // グリッチ状態の場合、キー入力を反転させる！
+            if (glitchTimer > 0) {
+                switch (e.key) {
+                    case 'ArrowUp': key = 'ArrowDown'; break;
+                    case 'ArrowDown': key = 'ArrowUp'; break;
+                    case 'ArrowLeft': key = 'ArrowRight'; break;
+                    case 'ArrowRight': key = 'ArrowLeft'; break;
+                }
+            }
+
+
+            switch (key) {
+                case 'ArrowUp':
+                    newDy = -1;
+                    newDir = 3;
+                    break;
+                case 'ArrowDown':
+                    newDy = 1;
+                    newDir = 1;
+                    break;
+                case 'ArrowLeft':
+                    newDx = -1;
+                    newDir = 2;
+                    break;
+                case 'ArrowRight':
+                    newDx = 1;
+                    newDir = 0;
+                    break;
+                default:
+                    return; // 他のキーは無視
+            }
+            
+            // 方向転換時に、壁のグリッドとの衝突をチェックして、動ける場合のみ方向を変更
+            const currentGridX = Math.floor(player.x / GRID_SIZE);
+            const currentGridY = Math.floor(player.y / GRID_SIZE);
+            
+            // 移動先のグリッドをチェック
+            const targetX = currentGridX + newDx;
+            const targetY = currentGridY + newDy;
+
+            // 移動先が壁(1)またはシャドウバリア(8)でなければ方向を変更
+            if (map[targetY] && map[targetY][targetX] !== 1 && map[targetY][targetX] !== 8) {
+                player.dx = newDx;
+                player.dy = newDy;
+                player.mouthDirection = newDir;
+                
+                // 移動軸が変わった場合、軸をグリッドの中心に寄せる
+                if (newDx !== 0 && player.dy !== 0) {
+                    player.y = currentGridY * GRID_SIZE + GRID_SIZE / 2;
+                } else if (newDy !== 0 && player.dx !== 0) {
+                    player.x = currentGridX * GRID_SIZE + GRID_SIZE / 2;
+                }
+            }
+        });
+
+        // 再スタートボタンのイベント
+        restartButton.addEventListener('click', () => {
+            initGame();
+        });
+
+        // 画面ロード時にゲームを初期化して開始
+        window.onload = function() {
+            initGame();
+            gameLoop();
+        };
+
+    </script>
+</body>
+</html>
